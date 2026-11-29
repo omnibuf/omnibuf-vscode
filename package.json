@@ -6,7 +6,7 @@
   "publisher": "omnibuf",
   "license": "Apache-2.0",
   "icon": "media/icon.png",
-  "homepage": "https://github.com/omnibuf/omnibuf-vscode#readme",
+  "homepage": "https://omnibuf.com/tooling/editors",
   "repository": {
     "type": "git",
     "url": "https://github.com/omnibuf/omnibuf-vscode.git"
