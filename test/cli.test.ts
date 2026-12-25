@@ -188,8 +188,8 @@ ${ed.vis}message Record {
     });
   }
 
-  await t.test('edition_2026_auto_select_and_closed_enum_rejection', async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'omnibuf-vscode-ed2026-err-'));
+  await t.test('edition_2026_auto_select', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'omnibuf-vscode-ed2026-auto-'));
     try {
       const singleProto = path.join(dir, 'single.proto');
       const singleFds = path.join(dir, 'single.pb');
@@ -227,34 +227,215 @@ export message Single {
           assert.deepEqual(JSON.parse(decSingle.json), { count: 0, active: false });
         }
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
-      const closedProto = path.join(dir, 'closed.proto');
-      const closedFds = path.join(dir, 'closed.pb');
+  await t.test('edition_closed_enums_and_nonzero_defaults', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'omnibuf-vscode-ed-closed-'));
+    try {
+      const closedProto = path.join(dir, 'closed_defaults.proto');
+      const closedFds = path.join(dir, 'closed_defaults.pb');
+      const obufPath = path.join(dir, 'config.obuf');
+      const emptyObufPath = path.join(dir, 'empty.obuf');
       writeFileSync(
         closedProto,
         `edition = "2026";
 package vscode.closed26;
-export enum ClosedStatus {
+option features.default_symbol_visibility = STRICT;
+
+export enum ClosedColor {
   option features.enum_type = CLOSED;
-  CLOSED_STATUS_UNSPECIFIED = 0;
+  CLOSED_COLOR_RED = 1;
+  CLOSED_COLOR_BLUE = 2;
 }
-export message BadRecord {
-  ClosedStatus status = 1;
+
+export enum ClosedMapEnum {
+  option features.enum_type = CLOSED;
+  CLOSED_MAP_ENUM_UNSPECIFIED = 0;
+  CLOSED_MAP_ENUM_PRIMARY = 1;
+}
+
+export enum OpenMode {
+  OPEN_MODE_UNSPECIFIED = 0;
+  OPEN_MODE_FAST = 7;
+}
+
+export message Config {
+  int32 timeout_ms = 1 [default = 5000];
+  int64 offset = 2 [default = -42];
+  uint32 retries = 3 [default = 3];
+  bool enabled = 4 [default = true];
+  float neg_zero_f32 = 5 [default = -0.0];
+  double neg_zero_f64 = 6 [default = -0.0];
+  double pos_inf = 7 [default = inf];
+  double neg_inf = 8 [default = -inf];
+  double nan_val = 9 [default = nan];
+  string host = 10 [default = "localhost\\n\\"世界\\""];
+  bytes magic = 11 [default = "\\x00\\xff\\xfe"];
+  ClosedColor color = 12;
+  ClosedColor explicit_color = 13 [default = CLOSED_COLOR_BLUE];
+  OpenMode mode = 14 [default = OPEN_MODE_FAST];
+  repeated ClosedColor palette = 15;
+  map<string, ClosedMapEnum> labels = 16;
 }
 `,
         'utf8',
       );
       execFileSync(protoc, [`-I${dir}`, `--descriptor_set_out=${closedFds}`, closedProto]);
 
-      const rejected = await encodeJson(JSON.stringify({ status: 'CLOSED_STATUS_UNSPECIFIED' }), {
+      const encEmpty = await encodeJson('{}', {
         cliPath: OMNIBUF_CLI,
         schemaPath: closedFds,
-        messageType: 'vscode.closed26.BadRecord',
+        messageType: 'vscode.closed26.Config',
       });
-      assert.equal(rejected.ok, false);
-      if (!rejected.ok) {
-        assert.equal(rejected.code, 'ENCODE_FAILED');
-        assert.match(rejected.message, /CLOSED enums/);
+      assert.equal(encEmpty.ok, true, encEmpty.ok ? '' : encEmpty.message);
+      if (encEmpty.ok) {
+        assert.equal(encEmpty.bytes.length, 0);
+        writeFileSync(emptyObufPath, encEmpty.bytes);
+        const decEmpty = await decodeFile(emptyObufPath, {
+          cliPath: OMNIBUF_CLI,
+          schemaPath: closedFds,
+          messageType: 'vscode.closed26.Config',
+        });
+        assert.equal(decEmpty.ok, true, decEmpty.ok ? '' : decEmpty.message);
+        if (decEmpty.ok) {
+          assert.deepEqual(JSON.parse(decEmpty.json), {});
+        }
+      }
+
+      const input = {
+        timeout_ms: 5000,
+        offset: '0',
+        retries: 0,
+        enabled: false,
+        neg_zero_f32: 0,
+        neg_zero_f64: 0,
+        pos_inf: 'Infinity',
+        neg_inf: '-Infinity',
+        nan_val: 'NaN',
+        host: 'localhost\n"世界"',
+        magic: 'AP/+',
+        color: 99,
+        explicit_color: -5,
+        mode: 'OPEN_MODE_FAST',
+        palette: ['CLOSED_COLOR_RED', 'CLOSED_COLOR_BLUE', 42],
+        labels: { primary: 'CLOSED_MAP_ENUM_PRIMARY', future: 77 },
+      };
+
+      const encoded = await encodeJson(JSON.stringify(input), {
+        cliPath: OMNIBUF_CLI,
+        schemaPath: closedFds,
+        messageType: 'vscode.closed26.Config',
+        deterministic: true,
+      });
+      assert.equal(encoded.ok, true, encoded.ok ? '' : encoded.message);
+      if (!encoded.ok) {
+        return;
+      }
+      assert.ok(encoded.bytes.length > 0);
+      writeFileSync(obufPath, encoded.bytes);
+
+      const decoded = await decodeFile(obufPath, {
+        cliPath: OMNIBUF_CLI,
+        schemaPath: closedFds,
+        messageType: 'Config',
+      });
+      assert.equal(decoded.ok, true, decoded.ok ? '' : decoded.message);
+      if (decoded.ok) {
+        assert.deepEqual(JSON.parse(decoded.json), input);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('edition_unsupported_feature_rejections', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'omnibuf-vscode-ed-rej-'));
+    try {
+      const emptyObuf = path.join(dir, 'empty.obuf');
+      writeFileSync(emptyObuf, new Uint8Array());
+
+      const cases = [
+        {
+          name: 'legacy_required',
+          proto: `edition = "2024";
+package vscode.rej.req;
+message BadRecord {
+  int32 x = 1 [features.field_presence = LEGACY_REQUIRED];
+}
+`,
+          msgType: 'vscode.rej.req.BadRecord',
+          input: { x: 1 },
+          wantPattern: /LEGACY_REQUIRED/,
+        },
+        {
+          name: 'utf8_validation_none',
+          proto: `edition = "2026";
+package vscode.rej.utf8;
+export message BadRecord {
+  string s = 1 [features.utf8_validation = NONE];
+}
+`,
+          msgType: 'vscode.rej.utf8.BadRecord',
+          input: { s: 'ok' },
+          wantPattern: /utf8_validation = NONE/,
+        },
+        {
+          name: 'extension_range',
+          proto: `edition = "2023";
+package vscode.rej.extrange;
+message BadRecord {
+  int32 x = 1;
+  extensions 100 to 199;
+}
+`,
+          msgType: 'vscode.rej.extrange.BadRecord',
+          input: { x: 1 },
+          wantPattern: /extensions are not supported/,
+        },
+        {
+          name: 'non_option_extension',
+          proto: `edition = "2024";
+package vscode.rej.ext;
+message Target { extensions 100 to 199; }
+extend Target { int32 ext_field = 100; }
+message BadRecord { int32 x = 1; }
+`,
+          msgType: 'vscode.rej.ext.BadRecord',
+          input: { x: 1 },
+          wantPattern: /extensions are not supported/,
+        },
+      ];
+
+      for (const tc of cases) {
+        const protoPath = path.join(dir, `${tc.name}.proto`);
+        const fdsPath = path.join(dir, `${tc.name}.pb`);
+        writeFileSync(protoPath, tc.proto, 'utf8');
+        execFileSync(protoc, [`-I${dir}`, `--descriptor_set_out=${fdsPath}`, protoPath]);
+
+        const encRejected = await encodeJson(JSON.stringify(tc.input), {
+          cliPath: OMNIBUF_CLI,
+          schemaPath: fdsPath,
+          messageType: tc.msgType,
+        });
+        assert.equal(encRejected.ok, false, `expected encode rejection for ${tc.name}`);
+        if (!encRejected.ok) {
+          assert.equal(encRejected.code, 'ENCODE_FAILED');
+          assert.match(encRejected.message, tc.wantPattern);
+        }
+
+        const decRejected = await decodeFile(emptyObuf, {
+          cliPath: OMNIBUF_CLI,
+          schemaPath: fdsPath,
+          messageType: tc.msgType,
+        });
+        assert.equal(decRejected.ok, false, `expected decode rejection for ${tc.name}`);
+        if (!decRejected.ok) {
+          assert.equal(decRejected.code, 'DECODE_FAILED');
+          assert.match(decRejected.message, tc.wantPattern);
+        }
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
